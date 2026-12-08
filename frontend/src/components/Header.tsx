@@ -12,40 +12,63 @@ interface HeaderProps {
 
 export function Header({
   title,
-  subtitle,
   apiHealth,
   isRefreshing,
   lastCheckedAt,
   onRefresh,
 }: HeaderProps) {
+  const nominal = apiHealth?.status === "ok";
+
   return (
-    <header className="flex h-16 shrink-0 items-center justify-between border-b border-[#1f262e] bg-[#0f1318]/80 px-6 backdrop-blur">
-      <div>
-        <h1 className="text-base font-semibold tracking-tight text-zinc-100">
+    <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[#202B35] bg-[#0D131A] px-6">
+      <div className="flex min-w-0 items-center gap-3">
+        <span className="font-mono text-[12px] font-semibold text-[#94A3B8]">
+          AURA
+        </span>
+        <span className="text-[#475569]">/</span>
+        <span className="truncate text-[13px] font-semibold text-[#F1F5F9]">
           {title}
-        </h1>
-        <p className="text-xs text-zinc-400">{subtitle}</p>
+        </span>
       </div>
 
       <div className="flex items-center gap-3">
-        {apiHealth && (
-          <span className="hidden rounded-md border border-[#242c35] bg-[#161c23] px-2.5 py-1 font-mono text-[11px] text-zinc-300 sm:inline-block">
-            ENV: {apiHealth.environment.toUpperCase()}
+        <div
+          className={`hidden items-center gap-2 rounded-full border px-2.5 py-1 sm:flex ${
+            nominal
+              ? "border-[#10B981]/30 bg-[#063B2A]/60"
+              : "border-[#EF4444]/30 bg-[#3D1215]/60"
+          }`}
+        >
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${
+              nominal ? "bg-[#10B981]" : "bg-[#EF4444]"
+            }`}
+          />
+          <span
+            className={`text-[11px] font-semibold ${
+              nominal ? "text-[#6EE7B7]" : "text-[#FCA5A5]"
+            }`}
+          >
+            {nominal ? "All Systems Nominal" : "Backend Unreachable"}
           </span>
-        )}
+        </div>
+
         {lastCheckedAt && (
-          <span className="hidden font-mono text-[11px] text-zinc-500 md:inline-block">
+          <span className="hidden font-mono text-[11px] text-[#94A3B8] md:inline-block">
             Synced {lastCheckedAt}
           </span>
         )}
+
         <button
           type="button"
           onClick={onRefresh}
           disabled={isRefreshing}
-          className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300 transition-colors hover:bg-emerald-500/20 disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-md border border-[#202B35] bg-[#111820] px-3 py-1.5 text-xs font-semibold text-[#F1F5F9] transition-colors hover:border-[#10B981]/50 hover:bg-[#18222C] disabled:opacity-50"
         >
           <RefreshCw
-            className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`}
+            className={`h-3.5 w-3.5 text-[#10B981] ${
+              isRefreshing ? "animate-spin" : ""
+            }`}
           />
           <span>{isRefreshing ? "Syncing..." : "Refresh"}</span>
         </button>

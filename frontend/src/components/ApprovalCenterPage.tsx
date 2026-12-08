@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, CheckCircle2, Mail, RefreshCw, Save, ShieldAlert, Square, X } from "lucide-react";
+import { Check, CheckCircle2, Mail, RefreshCw, Save, ShieldCheck, Square, X } from "lucide-react";
 import type { EmailDraft, TaskDocument } from "../types/aura";
 import { RiskBadge, StatusBadge } from "./StatusBadge";
 
@@ -17,6 +17,7 @@ interface ApprovalCenterPageProps {
   onReject: (taskId: string, actor: string, notes?: string) => Promise<void>;
   onCancel: (taskId: string, actor: string, notes?: string) => Promise<void>;
   onRetryEmail: (taskId: string, actor: string) => Promise<void>;
+  onInspectTrace: (task: TaskDocument) => void;
 }
 
 const EMAIL_REGEX = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
@@ -30,27 +31,27 @@ function EmailDeliveryBadge({ draft }: { draft: EmailDraft }) {
 
   if (status === "sent" || draft.sent) {
     return (
-      <span className="rounded border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+      <span className="rounded-full border border-[#10B981]/30 bg-[#063B2A] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[#6EE7B7]">
         SENT {draft.sent_at ? `· ${new Date(draft.sent_at).toLocaleString()}` : ""}
       </span>
     );
   }
   if (status === "failed") {
     return (
-      <span className="rounded border border-rose-500/35 bg-rose-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-rose-300">
+      <span className="rounded-full border border-[#EF4444]/40 bg-[#3D1215] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[#FCA5A5]">
         FAILED
       </span>
     );
   }
   if (status === "uncertain" || draft.requires_investigation) {
     return (
-      <span className="rounded border border-orange-500/35 bg-orange-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-orange-300">
+      <span className="rounded-full border border-[#F59E0B]/40 bg-[#3B2706] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[#FCD34D]">
         UNCERTAIN · REQUIRES INVESTIGATION
       </span>
     );
   }
   return (
-    <span className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] text-amber-300">
+    <span className="rounded-full border border-[#F59E0B]/30 bg-[#3B2706] px-2.5 py-0.5 font-mono text-[10px] text-[#FCD34D]">
       DRAFT · NOT SENT
     </span>
   );
@@ -65,8 +66,10 @@ export function ApprovalCenterPage({
   onReject,
   onCancel,
   onRetryEmail,
+  onInspectTrace,
 }: ApprovalCenterPageProps) {
   const [actor, setActor] = useState("operator");
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [notesByTask, setNotesByTask] = useState<Record<string, string>>({});
   const [recipientEdits, setRecipientEdits] = useState<Record<string, string>>({});
   const [savedNotices, setSavedNotices] = useState<Record<string, string>>({});
@@ -78,6 +81,13 @@ export function ApprovalCenterPage({
       ["approved", "rejected", "cancelled"].includes(t.status)
   );
 
+  const activeApprovalTask =
+    pendingTasks.find((t) => t.task_id === selectedTaskId) ||
+    decidedTasks.find((t) => t.task_id === selectedTaskId) ||
+    pendingTasks[0] ||
+    decidedTasks[0] ||
+    null;
+
   const handleSaveRecipient = async (taskId: string, email: string) => {
     setSavedNotices((prev) => ({ ...prev, [taskId]: "" }));
     await onUpdateRecipient(taskId, email.trim(), actor.trim() || "operator");
@@ -87,326 +97,411 @@ export function ApprovalCenterPage({
     }));
   };
 
+  const draft = activeApprovalTask?.resolution?.email_draft ?? null;
+  const currentRecipient = activeApprovalTask
+    ? recipientEdits[activeApprovalTask.task_id] ?? draft?.to_email ?? ""
+    : "";
+  const recipientValid = !draft || isValidEmail(currentRecipient);
+  const recipientDirty =
+    Boolean(draft) && currentRecipient.trim() !== draft?.to_email;
+  const savedNotice = activeApprovalTask
+    ? savedNotices[activeApprovalTask.task_id]
+    : "";
+  const isBusy = activeApprovalTask
+    ? busyTaskId === activeApprovalTask.task_id
+    : false;
+  const note = activeApprovalTask
+    ? notesByTask[activeApprovalTask.task_id] || ""
+    : "";
+  const isPending = activeApprovalTask?.status === "awaiting_approval";
+  const canSafeRetry =
+    activeApprovalTask?.status === "approved" &&
+    draft?.delivery_status === "failed" &&
+    !draft.requires_investigation;
+
   return (
-    <div className="space-y-6">
-      <div className="flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-200">
-        <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-        <div>
-          <span className="font-semibold">Human-in-the-Loop Brevo Gate:</span>{" "}
-          You can edit and save the recipient email before approval without sending. Approving records operator sign-off and dispatches the validated email via Brevo. Rejected, cancelled, or unapproved tasks never send emails.
+    <div className="animate-aura-enter space-y-6">
+      <section className="space-y-4">
+        <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+          <div>
+            <h1 className="font-headline text-[24px] font-semibold tracking-tight text-[#F1F5F9]">
+              Human-in-the-Loop Approval Center
+            </h1>
+            <p className="mt-1 text-[13px] text-[#94A3B8]">
+              Review AI-staged external communications and reorder actions before execution.
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2 rounded-md border border-[#202B35] bg-[#111820] px-3 py-1.5">
+              <span className="text-[11px] font-semibold text-[#94A3B8]">
+                Operator:
+              </span>
+              <input
+                type="text"
+                value={actor}
+                onChange={(e) => setActor(e.target.value)}
+                className="w-28 bg-transparent font-mono text-[12px] text-[#F1F5F9] focus:outline-none"
+              />
+            </div>
+            <span className="rounded-md border border-[#F59E0B]/30 bg-[#3B2706] px-3 py-1.5 font-mono text-[12px] text-[#FCD34D]">
+              {pendingTasks.length} Awaiting Sign-off
+            </span>
+          </div>
         </div>
-      </div>
+
+        <div className="flex items-center gap-3 rounded-md border border-[#10B981]/40 bg-[#111820] p-3.5">
+          <ShieldCheck className="h-5 w-5 shrink-0 text-[#10B981]" />
+          <p className="text-[13px] text-[#F1F5F9]">
+            <strong className="font-semibold text-[#10B981]">
+              Execution Safety Guarantee:
+            </strong>{" "}
+            AURA never sends customer emails via Brevo or modifies inventory without explicit human approval. You can edit the recipient before signing off.
+          </p>
+        </div>
+      </section>
 
       {actionError && (
-        <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-200">
+        <div className="rounded-md border border-[#EF4444]/40 bg-[#3D1215] px-4 py-2.5 text-xs text-[#FCA5A5]">
           {actionError}
         </div>
       )}
 
-      <div className="flex items-center gap-3 rounded-xl border border-[#1f262e] bg-[#13181f] px-4 py-3">
-        <label className="text-xs font-medium text-zinc-400" htmlFor="operator-name">
-          Operator Identity:
-        </label>
-        <input
-          id="operator-name"
-          type="text"
-          value={actor}
-          onChange={(e) => setActor(e.target.value)}
-          className="rounded-md border border-[#242c35] bg-[#0b0e11] px-2.5 py-1 font-mono text-xs text-zinc-100 focus:border-emerald-500/60 focus:outline-none"
-        />
-      </div>
+      <section className="grid grid-cols-1 items-start gap-6 xl:grid-cols-12">
+        {/* Left 4 Cols: Queue */}
+        <div className="space-y-4 xl:col-span-4">
+          <h2 className="font-headline text-[15px] font-semibold text-[#F1F5F9]">
+            Pending Queue ({pendingTasks.length})
+          </h2>
 
-      <section className="space-y-4">
-        <h2 className="text-sm font-semibold text-zinc-100">
-          Pending Human Approval ({pendingTasks.length})
-        </h2>
-
-        {pendingTasks.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-[#26303a] bg-[#0e1217] p-10 text-center text-xs text-zinc-500">
-            No tasks currently awaiting human approval.
-          </div>
-        ) : (
-          pendingTasks.map((task) => {
-            const isBusy = busyTaskId === task.task_id;
-            const draft = task.resolution?.email_draft;
-            const note = notesByTask[task.task_id] || "";
-            const currentRecipient =
-              recipientEdits[task.task_id] ?? draft?.to_email ?? "";
-            const recipientValid = !draft || isValidEmail(currentRecipient);
-            const recipientDirty =
-              Boolean(draft) && currentRecipient.trim() !== draft?.to_email;
-            const savedNotice = savedNotices[task.task_id];
-
-            return (
-              <article
-                key={task.task_id}
-                className="rounded-xl border border-amber-500/25 bg-[#13181f] p-5"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <StatusBadge status={task.status} />
-                      {task.review && <RiskBadge risk={task.review.risk_level} />}
-                    </div>
-                    <h3 className="mt-2 text-sm font-semibold text-zinc-100">
-                      {task.goal}
-                    </h3>
-                    <p className="mt-0.5 font-mono text-[11px] text-zinc-500">
-                      Task ID: {task.task_id}
-                    </p>
-                  </div>
-                </div>
-
-                {task.resolution && (
-                  <div className="mt-4 rounded-lg border border-[#222a33] bg-[#0e1217] p-3.5 text-xs">
-                    <div className="font-mono text-[10px] font-semibold text-emerald-400 uppercase">
-                      Recommended Action
-                    </div>
-                    <p className="mt-1 text-zinc-200">
-                      {task.resolution.recommended_action}
-                    </p>
-                  </div>
-                )}
-
-                {draft && (
-                  <div className="mt-3 rounded-lg border border-[#222a33] bg-[#0e1217] p-4">
-                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
-                        <Mail className="h-3.5 w-3.5 text-emerald-400" />
-                        Customer Email Draft
+          {pendingTasks.length === 0 ? (
+            <div className="aura-card p-6 text-center text-xs text-[#94A3B8]">
+              No tasks currently awaiting human approval.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {pendingTasks.map((t) => {
+                const selected = t.task_id === activeApprovalTask?.task_id;
+                return (
+                  <button
+                    key={t.task_id}
+                    type="button"
+                    onClick={() => setSelectedTaskId(t.task_id)}
+                    className={`w-full rounded-md border p-4 text-left transition-all ${
+                      selected
+                        ? "border-[#10B981] bg-[#111820] ring-1 ring-[#10B981]/40"
+                        : "border-[#202B35] bg-[#111820] hover:border-[#475569]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[11px] text-[#10B981]">
+                        {t.task_id.slice(0, 8)}
                       </span>
-                      <EmailDeliveryBadge draft={draft} />
+                      {t.review && <RiskBadge risk={t.review.risk_level} />}
                     </div>
+                    <p className="mt-2 line-clamp-2 text-[13px] font-semibold text-[#F1F5F9]">
+                      {t.goal}
+                    </p>
+                    {t.resolution?.email_draft && (
+                      <p className="mt-1 truncate font-mono text-[11px] text-[#94A3B8]">
+                        To: {t.resolution.email_draft.to_email}
+                      </p>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
-                    <div className="space-y-2.5">
-                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                        <label
-                          htmlFor={`recipient-${task.task_id}`}
-                          className="w-16 shrink-0 font-mono text-[11px] text-zinc-400"
-                        >
-                          To:
-                        </label>
-                        <input
-                          id={`recipient-${task.task_id}`}
-                          type="email"
-                          value={currentRecipient}
-                          disabled={isBusy}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setRecipientEdits((prev) => ({
-                              ...prev,
-                              [task.task_id]: val,
-                            }));
-                            setSavedNotices((prev) => ({
-                              ...prev,
-                              [task.task_id]: "",
-                            }));
-                          }}
-                          placeholder="customer@example.com"
-                          className={`flex-1 rounded-md border bg-[#090c10] px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus:outline-none ${
-                            recipientValid
-                              ? "border-[#242c35] focus:border-emerald-500/60"
-                              : "border-rose-500/60 focus:border-rose-500"
-                          }`}
-                        />
-                        <button
-                          type="button"
-                          disabled={isBusy || !recipientValid || !recipientDirty}
-                          onClick={() =>
-                            void handleSaveRecipient(task.task_id, currentRecipient)
-                          }
-                          className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                          <Save className="h-3.5 w-3.5" />
-                          <span>Save Recipient</span>
-                        </button>
+          {decidedTasks.length > 0 && (
+            <div className="space-y-2 pt-2">
+              <h3 className="font-headline text-[13px] font-semibold text-[#94A3B8]">
+                Reviewed Decisions ({decidedTasks.length})
+              </h3>
+              <div className="space-y-2">
+                {decidedTasks.slice(0, 6).map((t) => {
+                  const selected = t.task_id === activeApprovalTask?.task_id;
+                  return (
+                    <button
+                      key={t.task_id}
+                      type="button"
+                      onClick={() => setSelectedTaskId(t.task_id)}
+                      className={`w-full rounded-md border p-3 text-left transition-colors ${
+                        selected
+                          ? "border-[#10B981] bg-[#18222C]"
+                          : "border-[#202B35] bg-[#111820] hover:border-[#475569]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-[11px] text-[#94A3B8]">
+                          {t.task_id.slice(0, 8)}
+                        </span>
+                        <StatusBadge status={t.status} />
                       </div>
+                      <p className="mt-1 truncate text-[12px] text-[#F1F5F9]">
+                        {t.goal}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
 
-                      {!recipientValid && (
-                        <p className="font-mono text-[11px] text-rose-400">
-                          Enter a valid recipient email address before saving or approving.
-                        </p>
-                      )}
-
-                      {savedNotice && (
-                        <p className="inline-flex items-center gap-1.5 font-mono text-[11px] text-emerald-400">
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          <span>{savedNotice}</span>
-                        </p>
-                      )}
-
-                      <div className="font-mono text-[11px] text-zinc-400">
-                        Subject: {draft.subject}
-                      </div>
-                    </div>
-
-                    <pre className="mt-2.5 whitespace-pre-wrap rounded border border-[#1b222a] bg-[#090c10] p-3 font-sans text-xs leading-relaxed text-zinc-200">
-                      {draft.body}
-                    </pre>
+        {/* Right 8 Cols: Active Inspector */}
+        <div className="xl:col-span-8">
+          {!activeApprovalTask ? (
+            <div className="aura-card p-12 text-center text-xs text-[#94A3B8]">
+              Select a pending or reviewed task from the queue to inspect its resolution and email draft.
+            </div>
+          ) : (
+            <div className="aura-card space-y-5 p-6">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#202B35] pb-4">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="font-mono text-[12px] text-[#10B981]">
+                      {activeApprovalTask.task_id.slice(0, 8)}
+                    </span>
+                    <StatusBadge status={activeApprovalTask.status} />
+                    {draft && <EmailDeliveryBadge draft={draft} />}
                   </div>
-                )}
+                  <h2 className="mt-1.5 font-headline text-[16px] font-semibold text-[#F1F5F9]">
+                    {activeApprovalTask.goal}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onInspectTrace(activeApprovalTask)}
+                  className="rounded-md border border-[#202B35] bg-[#18222C] px-3 py-1.5 text-[12px] font-semibold text-[#F1F5F9] hover:bg-[#202B35]"
+                >
+                  View Agent Graph
+                </button>
+              </div>
 
-                <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div className="rounded-md border border-[#202B35] bg-[#0D131A] p-4">
+                  <span className="text-[11px] font-semibold text-[#10B981]">
+                    AI Recommendation
+                  </span>
+                  <p className="mt-1.5 text-[13px] text-[#F1F5F9]">
+                    {activeApprovalTask.resolution?.recommended_action ||
+                      "No recommendation."}
+                  </p>
+                </div>
+                <div className="rounded-md border border-[#202B35] bg-[#0D131A] p-4">
+                  <span className="text-[11px] font-semibold text-[#94A3B8]">
+                    Verified Evidence &amp; Review
+                  </span>
+                  <p className="mt-1.5 text-[12px] text-[#94A3B8]">
+                    {activeApprovalTask.review?.feedback || "Reviewed by AI Safety."}
+                  </p>
+                  {activeApprovalTask.resolution?.evidence_refs && (
+                    <div className="mt-2 flex flex-wrap gap-1">
+                      {activeApprovalTask.resolution.evidence_refs.map((ref) => (
+                        <span
+                          key={ref}
+                          className="rounded border border-[#202B35] bg-[#06090D] px-1.5 py-0.5 font-mono text-[10px] text-[#6EE7B7]"
+                        >
+                          {ref}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {draft && (
+                <div className="space-y-3 border-t border-[#202B35] pt-4">
+                  <div className="flex items-center justify-between">
+                    <h3 className="inline-flex items-center gap-2 font-headline text-[14px] font-semibold text-[#F1F5F9]">
+                      <Mail className="h-4 w-4 text-[#10B981]" />
+                      Customer Email Draft
+                    </h3>
+                    <span className="font-mono text-[11px] text-[#94A3B8]">
+                      Provider: Brevo Transactional API
+                    </span>
+                  </div>
+
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <label
+                      htmlFor={`recipient-${activeApprovalTask.task_id}`}
+                      className="w-20 shrink-0 text-[12px] font-semibold text-[#94A3B8]"
+                    >
+                      Recipient:
+                    </label>
+                    <input
+                      id={`recipient-${activeApprovalTask.task_id}`}
+                      type="email"
+                      value={currentRecipient}
+                      disabled={isBusy || !isPending}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setRecipientEdits((prev) => ({
+                          ...prev,
+                          [activeApprovalTask.task_id]: val,
+                        }));
+                        setSavedNotices((prev) => ({
+                          ...prev,
+                          [activeApprovalTask.task_id]: "",
+                        }));
+                      }}
+                      className={`flex-1 rounded-md border bg-[#06090D] px-3 py-2 font-mono text-[12px] text-[#F1F5F9] focus:outline-none ${
+                        recipientValid
+                          ? "border-[#202B35] focus:border-[#10B981]"
+                          : "border-[#EF4444]"
+                      }`}
+                    />
+                    {isPending && (
+                      <button
+                        type="button"
+                        disabled={isBusy || !recipientValid || !recipientDirty}
+                        onClick={() =>
+                          void handleSaveRecipient(
+                            activeApprovalTask.task_id,
+                            currentRecipient
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-md border border-[#10B981]/35 bg-[#063B2A] px-3 py-2 text-[12px] font-semibold text-[#6EE7B7] hover:bg-[#10B981]/20 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <Save className="h-3.5 w-3.5" />
+                        <span>Save Recipient</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {!recipientValid && (
+                    <p className="font-mono text-[11px] text-[#FCA5A5]">
+                      Enter a valid email address before saving or approving.
+                    </p>
+                  )}
+
+                  {savedNotice && (
+                    <p className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[#6EE7B7]">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      <span>{savedNotice}</span>
+                    </p>
+                  )}
+
+                  <div className="rounded-md border border-[#202B35] bg-[#06090D] p-3 font-mono text-[12px] text-[#94A3B8]">
+                    Subject: <span className="text-[#F1F5F9]">{draft.subject}</span>
+                  </div>
+
+                  <pre className="whitespace-pre-wrap rounded-md border border-[#202B35] bg-[#06090D] p-3.5 font-sans text-[13px] leading-relaxed text-[#F1F5F9]">
+                    {draft.body}
+                  </pre>
+
+                  {draft.last_error && (
+                    <div className="rounded-md border border-[#EF4444]/40 bg-[#3D1215] px-3 py-2 font-mono text-[11px] text-[#FCA5A5]">
+                      {draft.last_error}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {isPending ? (
+                <div className="space-y-3 border-t border-[#202B35] pt-4">
                   <input
                     type="text"
                     value={note}
                     onChange={(e) =>
                       setNotesByTask((prev) => ({
                         ...prev,
-                        [task.task_id]: e.target.value,
+                        [activeApprovalTask.task_id]: e.target.value,
                       }))
                     }
-                    placeholder="Optional approval / rejection notes..."
-                    className="flex-1 rounded-lg border border-[#242c35] bg-[#0b0e11] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/60 focus:outline-none"
+                    placeholder="Optional operator notes..."
+                    className="w-full rounded-md border border-[#202B35] bg-[#06090D] px-3 py-2 text-[12px] text-[#F1F5F9] placeholder-[#94A3B8]/60 focus:border-[#10B981] focus:outline-none"
                   />
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      disabled={isBusy || !recipientValid}
-                      onClick={() =>
-                        void onApprove(
-                          task.task_id,
-                          actor.trim() || "operator",
-                          note.trim() || undefined,
-                          draft ? currentRecipient.trim() : undefined
-                        )
-                      }
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <Check className="h-3.5 w-3.5" />
-                      <span>
-                        {isBusy
-                          ? "Processing..."
-                          : draft
-                            ? `Approve & Send to ${currentRecipient.trim() || "recipient"}`
-                            : "Approve"}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() =>
-                        void onReject(
-                          task.task_id,
-                          actor.trim() || "operator",
-                          note.trim() || undefined
-                        )
-                      }
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3.5 py-2 text-xs font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                      <span>Reject</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() =>
-                        void onCancel(
-                          task.task_id,
-                          actor.trim() || "operator",
-                          note.trim() || undefined
-                        )
-                      }
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/60 px-3 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
-                    >
-                      <Square className="h-3 w-3" />
-                      <span>Cancel</span>
-                    </button>
+                  <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                    <span className="font-mono text-[11px] text-[#94A3B8]">
+                      External action is BLOCKED until approved.
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          void onCancel(
+                            activeApprovalTask.task_id,
+                            actor.trim() || "operator",
+                            note.trim() || undefined
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-md border border-[#202B35] bg-[#18222C] px-3 py-2 text-[12px] font-semibold text-[#94A3B8] hover:text-[#F1F5F9] disabled:opacity-50"
+                      >
+                        <Square className="h-3 w-3" />
+                        <span>Cancel</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          void onReject(
+                            activeApprovalTask.task_id,
+                            actor.trim() || "operator",
+                            note.trim() || undefined
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-md border border-[#EF4444]/40 bg-[#3D1215] px-4 py-2 text-[12px] font-semibold text-[#FCA5A5] hover:bg-[#EF4444] hover:text-[#2D0606] disabled:opacity-50"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        <span>Reject Action</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy || !recipientValid}
+                        onClick={() =>
+                          void onApprove(
+                            activeApprovalTask.task_id,
+                            actor.trim() || "operator",
+                            note.trim() || undefined,
+                            draft ? currentRecipient.trim() : undefined
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-md bg-[#10B981] px-4 py-2 text-[12px] font-semibold text-[#002113] hover:bg-[#6EE7B7] disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        <span>
+                          {isBusy
+                            ? "Processing..."
+                            : draft
+                              ? `Approve & Send to ${currentRecipient.trim()}`
+                              : "Approve Action"}
+                        </span>
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </article>
-            );
-          })
-        )}
-      </section>
-
-      {decidedTasks.length > 0 && (
-        <section className="space-y-4">
-          <h2 className="text-sm font-semibold text-zinc-300">
-            Reviewed Decisions & Email Delivery ({decidedTasks.length})
-          </h2>
-          <div className="space-y-3">
-            {decidedTasks.map((task) => {
-              const draft = task.resolution?.email_draft;
-              const isBusy = busyTaskId === task.task_id;
-              const canSafeRetry =
-                task.status === "approved" &&
-                draft?.delivery_status === "failed" &&
-                !draft.requires_investigation;
-
-              return (
-                <div
-                  key={task.task_id}
-                  className="rounded-xl border border-[#1f262e] bg-[#13181f] p-4 text-xs"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium text-zinc-100">
-                        {task.goal}
-                      </p>
-                      <p className="mt-0.5 font-mono text-[11px] text-zinc-500">
-                        Actor: {task.approval_actor || "operator"}
-                        {task.approval_notes ? ` · "${task.approval_notes}"` : ""}
-                        {draft ? ` · Final Recipient: ${draft.to_email}` : ""}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <StatusBadge status={task.status} />
-                      {draft && <EmailDeliveryBadge draft={draft} />}
-                    </div>
-                  </div>
-
-                  {draft && (
-                    <div className="mt-3 rounded-lg border border-[#222a33] bg-[#0e1217] p-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-zinc-400">
-                        <span>
-                          Final Recipient: <strong className="text-zinc-200">{draft.to_email}</strong> · Subject: {draft.subject}
-                        </span>
-                        {draft.provider_message_id && (
-                          <span className="text-emerald-400">
-                            Message ID: {draft.provider_message_id}
-                          </span>
-                        )}
-                      </div>
-
-                      <pre className="mt-2 whitespace-pre-wrap rounded border border-[#1b222a] bg-[#090c10] p-2.5 font-sans text-xs text-zinc-300">
-                        {draft.body}
-                      </pre>
-
-                      {draft.last_error && (
-                        <div className="mt-2 rounded border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 font-mono text-[11px] text-rose-300">
-                          {draft.last_error}
-                        </div>
-                      )}
-
-                      {canSafeRetry && (
-                        <div className="mt-3 flex justify-end">
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() =>
-                              void onRetryEmail(
-                                task.task_id,
-                                actor.trim() || "operator"
-                              )
-                            }
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/20 disabled:opacity-50"
-                          >
-                            <RefreshCw
-                              className={`h-3.5 w-3.5 ${isBusy ? "animate-spin" : ""}`}
-                            />
-                            <span>Safe Retry Email Delivery</span>
-                          </button>
-                        </div>
-                      )}
-                    </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#202B35] pt-4 font-mono text-[11px] text-[#94A3B8]">
+                  <span>
+                    Decision by {activeApprovalTask.approval_actor || "operator"}
+                    {draft ? ` · Final Recipient: ${draft.to_email}` : ""}
+                  </span>
+                  {canSafeRetry && (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() =>
+                        void onRetryEmail(
+                          activeApprovalTask.task_id,
+                          actor.trim() || "operator"
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[#F59E0B]/40 bg-[#3B2706] px-3 py-1.5 font-sans text-xs font-semibold text-[#FCD34D] hover:bg-[#F59E0B]/20 disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${isBusy ? "animate-spin" : ""}`}
+                      />
+                      <span>Safe Retry Email Delivery</span>
+                    </button>
                   )}
                 </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
+              )}
+            </div>
+          )}
+        </div>
+      </section>
     </div>
   );
 }

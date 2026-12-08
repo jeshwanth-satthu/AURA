@@ -40,6 +40,33 @@ class Settings(BaseSettings):
     brevo_sender_name: str = Field(default="AURA Operations")
     brevo_timeout_seconds: float = Field(default=10.0)
 
+    # Security, Auth & Multi-Tenancy (AURA 2.0)
+    jwt_secret_key: str = Field(default="dev-only-insecure-change-in-production")
+    jwt_algorithm: str = Field(default="HS256")
+    access_token_expire_minutes: int = Field(default=480, ge=5, le=10080)
+    demo_access_enabled: bool = Field(default=True)
+    default_org_id: str = Field(default="default_org")
+    rate_limit_requests_per_minute: int = Field(default=120, ge=10, le=5000)
+
+    # External Business Integrations (server-side only; optional)
+    shopify_store_domain: str = Field(default="")
+    shopify_access_token: str = Field(default="")
+    shopify_webhook_secret: str = Field(default="")
+    woocommerce_url: str = Field(default="")
+    woocommerce_consumer_key: str = Field(default="")
+    woocommerce_consumer_secret: str = Field(default="")
+    shiprocket_email: str = Field(default="")
+    shiprocket_password: str = Field(default="")
+    stripe_api_key: str = Field(default="")
+    stripe_webhook_secret: str = Field(default="")
+    razorpay_key_id: str = Field(default="")
+    razorpay_key_secret: str = Field(default="")
+    whatsapp_token: str = Field(default="")
+    whatsapp_phone_number_id: str = Field(default="")
+    slack_bot_token: str = Field(default="")
+    slack_signing_secret: str = Field(default="")
+    amazon_seller_refresh_token: str = Field(default="")
+
     @property
     def cors_origin_list(self) -> List[str]:
         """Parse comma-separated CORS origins."""

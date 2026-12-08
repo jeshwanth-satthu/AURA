@@ -4,7 +4,18 @@ export type NavSection =
   | "plan"
   | "approvals"
   | "history"
-  | "analytics";
+  | "inventory"
+  | "predictive"
+  | "memory"
+  | "cx"
+  | "finance"
+  | "integrations"
+  | "workflows"
+  | "security"
+  | "observability"
+  | "analytics"
+  | "settings"
+  | "about";
 
 export type RiskLevel = "low" | "medium" | "high" | "critical";
 export type StepStatus = "pending" | "in_progress" | "completed" | "failed" | "skipped";

@@ -198,4 +198,31 @@ export async function retryTaskEmail(
   return parseJsonSafe<TaskDocument>(res);
 }
 
+// ─── AURA 2.0 Enterprise APIs ──────────────────────────────────────────────
+
+function authHeaders(): Record<string, string> {
+  const token =
+    window.localStorage.getItem("aura_auth_token") ||
+    window.sessionStorage.getItem("aura_auth_token");
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+export async function apiJson<T>(
+  path: string,
+  options: RequestInit = {}
+): Promise<T> {
+  const res = await fetch(`${API_BASE_URL}${path}`, {
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...authHeaders(),
+      ...(options.headers as Record<string, string> | undefined),
+    },
+  });
+  if (!res.ok) {
+    throw new Error(await extractError(res, `Request failed: ${path}`));
+  }
+  return parseJsonSafe<T>(res);
+}
+
 export { API_BASE_URL };

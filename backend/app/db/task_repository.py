@@ -14,6 +14,22 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _org_query(org_id: Optional[str]) -> Dict[str, Any]:
+    if not org_id:
+        return {}
+    if org_id == "default_org":
+        # Backward-compatible migration: legacy single-org docs without org_id belong to default_org
+        return {"$or": [{"org_id": "default_org"}, {"org_id": {"$exists": False}}]}
+    return {"org_id": org_id}
+
+
+def _mem_matches_org(doc: Dict[str, Any], org_id: Optional[str]) -> bool:
+    if not org_id:
+        return True
+    doc_org = doc.get("org_id") or "default_org"
+    return doc_org == org_id
+
+
 class TaskRepository:
     """Persists task execution state and event logs in MongoDB (with memory fallback)."""
 
@@ -37,15 +53,21 @@ class TaskRepository:
         return task
 
     async def get_task(
-        self, task_id: str, db: Optional[AsyncIOMotorDatabase]
+        self,
+        task_id: str,
+        db: Optional[AsyncIOMotorDatabase],
+        org_id: Optional[str] = None,
     ) -> Optional[TaskDocument]:
-        """Retrieve a task document by task_id."""
+        """Retrieve a task document by task_id, optionally scoped by org_id."""
         if db is not None:
-            doc = await db["agent_tasks"].find_one({"task_id": task_id}, {"_id": 0})
+            query: Dict[str, Any] = {"task_id": task_id, **_org_query(org_id)}
+            doc = await db["agent_tasks"].find_one(query, {"_id": 0})
             if doc is not None:
                 return TaskDocument(**doc)
         mem_doc = self._memory_tasks.get(task_id)
-        return TaskDocument(**mem_doc) if mem_doc is not None else None
+        if mem_doc is not None and _mem_matches_org(mem_doc, org_id):
+            return TaskDocument(**mem_doc)
+        return None
 
     async def update_task(
         self,
@@ -82,11 +104,15 @@ class TaskRepository:
         status: str,
         details: Optional[Dict[str, Any]] = None,
         db: Optional[AsyncIOMotorDatabase] = None,
+        org_id: str = "default_org",
+        correlation_id: Optional[str] = None,
     ) -> AgentEventLog:
         """Append an immutable agent/tool/human execution log entry."""
         event = AgentEventLog(
             event_id=str(uuid4()),
             task_id=task_id,
+            org_id=org_id,
+            correlation_id=correlation_id,
             timestamp=utc_now_iso(),
             actor_type=actor_type,  # type: ignore[arg-type]
             actor_name=actor_name,
@@ -118,13 +144,16 @@ class TaskRepository:
         ]
 
     async def list_tasks(
-        self, db: Optional[AsyncIOMotorDatabase], limit: int = 50
+        self,
+        db: Optional[AsyncIOMotorDatabase],
+        limit: int = 50,
+        org_id: Optional[str] = None,
     ) -> List[TaskDocument]:
         """List persisted multi-agent tasks ordered by newest first."""
         if db is not None:
             cursor = (
                 db["agent_tasks"]
-                .find({}, {"_id": 0})
+                .find(_org_query(org_id), {"_id": 0})
                 .sort("created_at", -1)
                 .limit(limit)
             )
@@ -132,7 +161,7 @@ class TaskRepository:
             return [TaskDocument(**doc) for doc in docs]
 
         mem_docs = sorted(
-            self._memory_tasks.values(),
+            (d for d in self._memory_tasks.values() if _mem_matches_org(d, org_id)),
             key=lambda d: d.get("created_at", ""),
             reverse=True,
         )[:limit]

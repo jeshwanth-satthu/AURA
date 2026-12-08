@@ -7,6 +7,12 @@ from fastapi import APIRouter, Body, Depends, HTTPException, status
 
 from app.agents.engine import run_multi_agent_task
 from app.core.config import Settings, get_settings
+from app.core.security import (
+    RequestContext,
+    enforce_permission,
+    get_request_context,
+)
+from app.db.governance_repository import governance_repository
 from app.db.mongodb import mongodb_manager
 from app.db.task_repository import task_repository, utc_now_iso
 from app.models.task import (
@@ -27,10 +33,17 @@ router = APIRouter(prefix="/api/tasks", tags=["tasks"])
 
 
 @router.get("")
-async def list_tasks(limit: int = 50) -> dict:
+async def list_tasks(
+    limit: int = 50,
+    ctx: RequestContext = Depends(get_request_context),
+) -> dict:
     """List persisted multi-agent tasks for history, approvals, and analytics."""
+    enforce_permission(ctx, "tasks:read")
     db = mongodb_manager.get_database()
-    tasks = await task_repository.list_tasks(db, limit=min(max(limit, 1), 100))
+    scoped_org = ctx.org_id if ctx.is_authenticated else None
+    tasks = await task_repository.list_tasks(
+        db, limit=min(max(limit, 1), 100), org_id=scoped_org
+    )
     return {
         "persisted": db is not None,
         "tasks": [task.model_dump() for task in tasks],
@@ -41,8 +54,10 @@ async def list_tasks(limit: int = 50) -> dict:
 async def create_task(
     payload: CreateTaskRequest,
     settings: Settings = Depends(get_settings),
+    ctx: RequestContext = Depends(get_request_context),
 ) -> TaskDocument:
     """Create and execute a multi-agent task via LangGraph and Gemini."""
+    enforce_permission(ctx, "tasks:create")
     gemini = GeminiService(settings)
     if not gemini.is_configured():
         raise HTTPException(
@@ -71,6 +86,9 @@ async def create_task(
     restrictions = extract_action_restrictions(payload.goal)
     initial_task = TaskDocument(
         task_id=task_id,
+        org_id=ctx.org_id,
+        created_by=ctx.user_id,
+        correlation_id=ctx.correlation_id,
         goal=payload.goal,
         order_id=validated_order_id,
         sku=validated_sku,
@@ -91,8 +109,12 @@ async def create_task(
         details={
             "goal": payload.goal,
             "action_restrictions": restrictions.model_dump(),
+            "org_id": ctx.org_id,
+            "correlation_id": ctx.correlation_id,
         },
         db=db,
+        org_id=ctx.org_id,
+        correlation_id=ctx.correlation_id,
     )
 
     await run_multi_agent_task(
@@ -105,6 +127,7 @@ async def create_task(
         max_retries=payload.max_retries,
         action_restrictions=restrictions.model_dump(),
         repository=task_repository,
+        org_id=ctx.org_id,
     )
 
     updated = await task_repository.get_task(task_id, db)
@@ -117,10 +140,15 @@ async def create_task(
 
 
 @router.get("/{task_id}", response_model=TaskDocument)
-async def get_task(task_id: str) -> TaskDocument:
+async def get_task(
+    task_id: str,
+    ctx: RequestContext = Depends(get_request_context),
+) -> TaskDocument:
     """Retrieve persisted task execution state."""
+    enforce_permission(ctx, "tasks:read")
     db = mongodb_manager.get_database()
-    task = await task_repository.get_task(task_id, db)
+    scoped_org = ctx.org_id if ctx.is_authenticated else None
+    task = await task_repository.get_task(task_id, db, org_id=scoped_org)
     if task is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -130,10 +158,15 @@ async def get_task(task_id: str) -> TaskDocument:
 
 
 @router.get("/{task_id}/events")
-async def get_task_events(task_id: str) -> dict:
+async def get_task_events(
+    task_id: str,
+    ctx: RequestContext = Depends(get_request_context),
+) -> dict:
     """Retrieve chronological agent and tool execution logs for a task."""
+    enforce_permission(ctx, "tasks:read")
     db = mongodb_manager.get_database()
-    task = await task_repository.get_task(task_id, db)
+    scoped_org = ctx.org_id if ctx.is_authenticated else None
+    task = await task_repository.get_task(task_id, db, org_id=scoped_org)
     if task is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -144,10 +177,15 @@ async def get_task_events(task_id: str) -> dict:
 
 
 @router.get("/{task_id}/trace", response_model=ExecutionTraceResponse)
-async def get_task_trace(task_id: str) -> ExecutionTraceResponse:
+async def get_task_trace(
+    task_id: str,
+    ctx: RequestContext = Depends(get_request_context),
+) -> ExecutionTraceResponse:
     """Return a structured execution trace assembled from persisted task state and events."""
+    enforce_permission(ctx, "tasks:read")
     db = mongodb_manager.get_database()
-    task = await task_repository.get_task(task_id, db)
+    scoped_org = ctx.org_id if ctx.is_authenticated else None
+    task = await task_repository.get_task(task_id, db, org_id=scoped_org)
     if task is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -167,6 +205,27 @@ async def _dispatch_email_for_task(
     assert task.resolution is not None and task.resolution.email_draft is not None
     draft = task.resolution.email_draft
     next_attempt = draft.attempt_count + 1
+    idem_key = f"send_email:{task.task_id}:attempt:{next_attempt}"
+    existing_idem = await governance_repository.acquire_idempotency_key(
+        key=idem_key,
+        org_id=task.org_id,
+        action="send_customer_email",
+        resource_id=task.task_id,
+        db=db,
+    )
+    if existing_idem is not None:
+        await task_repository.append_event(
+            task_id=task.task_id,
+            actor_type="system",
+            actor_name="idempotency_guard",
+            action="email_delivery_deduplicated",
+            status="blocked",
+            details={"idempotency_key": idem_key, "existing_status": existing_idem.status},
+            db=db,
+            org_id=task.org_id,
+        )
+        return task
+
     brevo = BrevoService(settings)
 
     try:
@@ -204,6 +263,9 @@ async def _dispatch_email_for_task(
             db=db,
         )
         assert updated_task is not None
+        await governance_repository.complete_idempotency_key(
+            idem_key, "failed", {"error": str(exc)}, db
+        )
         return updated_task
 
     updated_draft = EmailDraft(
@@ -253,6 +315,12 @@ async def _dispatch_email_for_task(
         db=db,
     )
     assert updated_task is not None
+    await governance_repository.complete_idempotency_key(
+        idem_key,
+        "completed" if result.delivery_status == "sent" else "failed",
+        {"delivery_status": result.delivery_status, "message_id": result.provider_message_id},
+        db,
+    )
     return updated_task
 
 
@@ -260,10 +328,13 @@ async def _dispatch_email_for_task(
 async def update_email_recipient(
     task_id: str,
     payload: UpdateRecipientRequest,
+    ctx: RequestContext = Depends(get_request_context),
 ) -> TaskDocument:
     """Validate and persist an updated draft email recipient before approval (never sends)."""
+    enforce_permission(ctx, "tasks:edit_recipient")
     db = mongodb_manager.get_database()
-    task = await task_repository.get_task(task_id, db)
+    scoped_org = ctx.org_id if ctx.is_authenticated else None
+    task = await task_repository.get_task(task_id, db, org_id=scoped_org)
     if task is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -316,6 +387,21 @@ async def update_email_recipient(
             "updated_to_email": cleaned_email,
         },
         db=db,
+        org_id=task.org_id,
+        correlation_id=ctx.correlation_id,
+    )
+    await governance_repository.append_audit_log(
+        org_id=task.org_id,
+        action="email_recipient_updated",
+        resource_type="task",
+        resource_id=task_id,
+        actor_user_id=ctx.user_id,
+        actor_email=ctx.email if ctx.is_authenticated else payload.actor,
+        actor_role=ctx.role,
+        outcome="completed",
+        correlation_id=ctx.correlation_id,
+        details={"previous_to_email": previous_email, "updated_to_email": cleaned_email},
+        db=db,
     )
     assert updated is not None
     return updated
@@ -326,10 +412,13 @@ async def approve_task(
     task_id: str,
     payload: Optional[ApprovalActionRequest] = Body(default=None),
     settings: Settings = Depends(get_settings),
+    ctx: RequestContext = Depends(get_request_context),
 ) -> TaskDocument:
     """Explicit human approval gate; sends email draft via Brevo only after approval."""
+    enforce_permission(ctx, "tasks:approve")
     db = mongodb_manager.get_database()
-    task = await task_repository.get_task(task_id, db)
+    scoped_org = ctx.org_id if ctx.is_authenticated else None
+    task = await task_repository.get_task(task_id, db, org_id=scoped_org)
     if task is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -354,6 +443,49 @@ async def approve_task(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Read-only inventory reports cannot trigger external actions or email delivery.",
+        )
+
+    kill_switch = await governance_repository.get_kill_switch(task.org_id, db)
+    if kill_switch.enabled:
+        await governance_repository.append_audit_log(
+            org_id=task.org_id,
+            action="approve_blocked_by_kill_switch",
+            resource_type="task",
+            resource_id=task_id,
+            actor_user_id=ctx.user_id,
+            actor_email=ctx.email,
+            actor_role=ctx.role,
+            outcome="denied",
+            correlation_id=ctx.correlation_id,
+            db=db,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_423_LOCKED,
+            detail="Emergency automation kill switch is enabled; external approvals are paused.",
+        )
+
+    policy = await governance_repository.get_approval_policy(task.org_id, db)
+    if (
+        policy.require_separation_of_duties
+        and ctx.is_authenticated
+        and task.created_by
+        and ctx.user_id == task.created_by
+    ):
+        await governance_repository.append_audit_log(
+            org_id=task.org_id,
+            action="approve_blocked_separation_of_duties",
+            resource_type="task",
+            resource_id=task_id,
+            actor_user_id=ctx.user_id,
+            actor_email=ctx.email,
+            actor_role=ctx.role,
+            outcome="denied",
+            correlation_id=ctx.correlation_id,
+            db=db,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Separation of duties policy prevents task creators from approving their own restricted actions.",
         )
 
     actor = payload.actor if payload else "operator"
@@ -421,6 +553,19 @@ async def approve_task(
         details={"notes": notes},
         db=db,
     )
+    await governance_repository.append_audit_log(
+        org_id=task.org_id,
+        action="task_approved",
+        resource_type="task",
+        resource_id=task_id,
+        actor_user_id=ctx.user_id,
+        actor_email=ctx.email if ctx.is_authenticated else actor,
+        actor_role=ctx.role,
+        outcome="allowed",
+        correlation_id=ctx.correlation_id,
+        details={"notes": notes},
+        db=db,
+    )
     assert updated is not None
 
     if (
@@ -455,10 +600,13 @@ async def retry_task_email(
     task_id: str,
     payload: Optional[ApprovalActionRequest] = Body(default=None),
     settings: Settings = Depends(get_settings),
+    ctx: RequestContext = Depends(get_request_context),
 ) -> TaskDocument:
     """Safely retry a failed email delivery on an already-approved task."""
+    enforce_permission(ctx, "tasks:approve")
     db = mongodb_manager.get_database()
-    task = await task_repository.get_task(task_id, db)
+    scoped_org = ctx.org_id if ctx.is_authenticated else None
+    task = await task_repository.get_task(task_id, db, org_id=scoped_org)
     if task is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -500,10 +648,13 @@ async def retry_task_email(
 async def reject_task(
     task_id: str,
     payload: Optional[ApprovalActionRequest] = Body(default=None),
+    ctx: RequestContext = Depends(get_request_context),
 ) -> TaskDocument:
     """Explicit human rejection gate for proposed actions."""
+    enforce_permission(ctx, "tasks:reject")
     db = mongodb_manager.get_database()
-    task = await task_repository.get_task(task_id, db)
+    scoped_org = ctx.org_id if ctx.is_authenticated else None
+    task = await task_repository.get_task(task_id, db, org_id=scoped_org)
     if task is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -530,6 +681,49 @@ async def reject_task(
             detail="Read-only inventory reports cannot trigger external actions or email delivery.",
         )
 
+    kill_switch = await governance_repository.get_kill_switch(task.org_id, db)
+    if kill_switch.enabled:
+        await governance_repository.append_audit_log(
+            org_id=task.org_id,
+            action="approve_blocked_by_kill_switch",
+            resource_type="task",
+            resource_id=task_id,
+            actor_user_id=ctx.user_id,
+            actor_email=ctx.email,
+            actor_role=ctx.role,
+            outcome="denied",
+            correlation_id=ctx.correlation_id,
+            db=db,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_423_LOCKED,
+            detail="Emergency automation kill switch is enabled; external approvals are paused.",
+        )
+
+    policy = await governance_repository.get_approval_policy(task.org_id, db)
+    if (
+        policy.require_separation_of_duties
+        and ctx.is_authenticated
+        and task.created_by
+        and ctx.user_id == task.created_by
+    ):
+        await governance_repository.append_audit_log(
+            org_id=task.org_id,
+            action="approve_blocked_separation_of_duties",
+            resource_type="task",
+            resource_id=task_id,
+            actor_user_id=ctx.user_id,
+            actor_email=ctx.email,
+            actor_role=ctx.role,
+            outcome="denied",
+            correlation_id=ctx.correlation_id,
+            db=db,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Separation of duties policy prevents task creators from approving their own restricted actions.",
+        )
+
     actor = payload.actor if payload else "operator"
     notes = payload.notes if payload else None
 
@@ -551,6 +745,21 @@ async def reject_task(
         status="rejected",
         details={"notes": notes},
         db=db,
+        org_id=task.org_id,
+        correlation_id=ctx.correlation_id,
+    )
+    await governance_repository.append_audit_log(
+        org_id=task.org_id,
+        action="task_rejected",
+        resource_type="task",
+        resource_id=task_id,
+        actor_user_id=ctx.user_id,
+        actor_email=ctx.email if ctx.is_authenticated else actor,
+        actor_role=ctx.role,
+        outcome="completed",
+        correlation_id=ctx.correlation_id,
+        details={"notes": notes},
+        db=db,
     )
     assert updated is not None
     return updated
@@ -560,10 +769,13 @@ async def reject_task(
 async def cancel_task(
     task_id: str,
     payload: Optional[ApprovalActionRequest] = Body(default=None),
+    ctx: RequestContext = Depends(get_request_context),
 ) -> TaskDocument:
     """Cancel an active or awaiting-approval task."""
+    enforce_permission(ctx, "tasks:cancel")
     db = mongodb_manager.get_database()
-    task = await task_repository.get_task(task_id, db)
+    scoped_org = ctx.org_id if ctx.is_authenticated else None
+    task = await task_repository.get_task(task_id, db, org_id=scoped_org)
     if task is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -593,6 +805,21 @@ async def cancel_task(
         actor_name=actor,
         action="task_cancelled",
         status="cancelled",
+        details={"notes": notes},
+        db=db,
+        org_id=task.org_id,
+        correlation_id=ctx.correlation_id,
+    )
+    await governance_repository.append_audit_log(
+        org_id=task.org_id,
+        action="task_cancelled",
+        resource_type="task",
+        resource_id=task_id,
+        actor_user_id=ctx.user_id,
+        actor_email=ctx.email if ctx.is_authenticated else actor,
+        actor_role=ctx.role,
+        outcome="completed",
+        correlation_id=ctx.correlation_id,
         details={"notes": notes},
         db=db,
     )

@@ -1,14 +1,107 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-sans: "Lato", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Sora", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Spline Sans Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
 @layer base {
   body {
     font-family: var(--font-sans);
-    background-color: #0b0e11;
-    color: #f4f4f5;
+    background-color: #090D12;
+    color: #F1F5F9;
   }
+
+  h1, h2, h3, .font-headline {
+    font-family: var(--font-display);
+  }
+}
+
+@keyframes aura-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes aura-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+@keyframes aura-panel-reveal {
+  from {
+    opacity: 0;
+    transform: translateX(28px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes aura-card-float {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+@layer utilities {
+  .animate-aura-enter {
+    animation: aura-enter 220ms cubic-bezier(0.2, 0, 0, 1) both;
+  }
+
+  .aura-card {
+    background-color: #111820;
+    border: 1px solid #202B35;
+    border-radius: 8px;
+    transition: border-color 150ms ease-out, transform 150ms ease-out, box-shadow 150ms ease-out;
+  }
+
+  .aura-card-interactive:hover {
+    border-color: #304150;
+    box-shadow: 0 8px 24px -12px rgba(16, 185, 129, 0.14);
+  }
+
+  .aura-shimmer {
+    background: linear-gradient(90deg, #111820 25%, #18222C 50%, #111820 75%);
+    background-size: 200% 100%;
+    animation: aura-shimmer 1.6s infinite linear;
+  }
+
+  .animate-aura-panel {
+    animation: aura-panel-reveal 420ms cubic-bezier(0.2, 0, 0, 1) both;
+  }
+
+  .animate-aura-float {
+    animation: aura-card-float 6s ease-in-out infinite;
+  }
+}
+
+@keyframes aura-bar-pulse {
+  0%, 100% {
+    opacity: 0.72;
+    transform: scaleY(0.94);
+  }
+  50% {
+    opacity: 1;
+    transform: scaleY(1.04);
+  }
+}
+
+.animate-aura-bar {
+  transform-origin: bottom;
+  animation: aura-bar-pulse 3.6s ease-in-out infinite;
 }

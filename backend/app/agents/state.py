@@ -1,7 +1,7 @@
 """Typed shared state for the AURA LangGraph multi-agent engine."""
 
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, TypedDict
+from typing import Any, Dict, List, Optional, TypedDict
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
@@ -14,6 +14,7 @@ class MultiAgentState(TypedDict):
     """Shared state passed across Planner, Investigation, Inventory, Resolution, and Reviewer nodes."""
 
     task_id: str
+    org_id: str
     goal: str
     order_id: Optional[str]
     sku: Optional[str]
@@ -27,6 +28,8 @@ class MultiAgentState(TypedDict):
     cancelled: bool
     requires_human_approval: bool
     action_restrictions: Dict[str, Any]
+    retrieved_memories: List[Dict[str, Any]]
+    parallel_branches: List[str]
     plan: Optional[Dict[str, Any]]
     investigation: Optional[Dict[str, Any]]
     inventory: Optional[Dict[str, Any]]

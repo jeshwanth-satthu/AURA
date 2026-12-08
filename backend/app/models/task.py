@@ -183,6 +183,8 @@ class AgentEventLog(BaseModel):
 
     event_id: str
     task_id: str
+    org_id: str = "default_org"
+    correlation_id: Optional[str] = None
     timestamp: str
     actor_type: Literal["agent", "tool", "system", "human"]
     actor_name: str
@@ -219,6 +221,12 @@ class TaskDocument(BaseModel):
     """Persisted multi-agent task state."""
 
     task_id: str
+    org_id: str = "default_org"
+    created_by: Optional[str] = None
+    correlation_id: Optional[str] = None
+    idempotency_key: Optional[str] = None
+    approval_expires_at: Optional[str] = None
+    escalated: bool = False
     goal: str
     order_id: Optional[str] = None
     sku: Optional[str] = None

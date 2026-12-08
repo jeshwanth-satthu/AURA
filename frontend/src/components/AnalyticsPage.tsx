@@ -15,6 +15,12 @@ export function AnalyticsPage({ tasks, persisted }: AnalyticsPageProps) {
   const cancelled = tasks.filter((t) => t.status === "cancelled").length;
   const failed = tasks.filter((t) => t.status === "failed").length;
 
+  const successCount = approved + completed;
+  const successRate = total > 0 ? ((successCount / total) * 100).toFixed(1) : "0.0";
+  const humanDecided = approved + rejected;
+  const approvalRate =
+    humanDecided > 0 ? ((approved / humanDecided) * 100).toFixed(1) : "0.0";
+
   const avgRetries =
     total > 0
       ? (tasks.reduce((sum, t) => sum + t.retry_count, 0) / total).toFixed(2)
@@ -29,79 +35,104 @@ export function AnalyticsPage({ tasks, persisted }: AnalyticsPageProps) {
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between rounded-xl border border-[#1f262e] bg-[#13181f] px-5 py-3.5">
-        <div className="flex items-center gap-2 text-xs text-zinc-300">
-          <BarChart3 className="h-4 w-4 text-emerald-400" />
-          <span>
-            All metrics below are computed directly from{" "}
-            <code>GET /api/tasks</code> ({total} {total === 1 ? "task" : "tasks"}).
-          </span>
+    <div className="animate-aura-enter space-y-6">
+      <section className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+        <div>
+          <h1 className="font-headline text-[24px] font-semibold tracking-tight text-[#F1F5F9]">
+            Operations Analytics
+          </h1>
+          <p className="mt-1 text-[13px] text-[#94A3B8]">
+            Throughput, human approval rate, and risk distribution derived strictly from persisted tasks.
+          </p>
         </div>
-        <span className="font-mono text-[11px] text-zinc-400">
+        <span className="inline-flex items-center gap-2 rounded-md border border-[#202B35] bg-[#111820] px-3 py-1.5 font-mono text-[12px] text-[#94A3B8]">
+          <BarChart3 className="h-3.5 w-3.5 text-[#10B981]" />
           SOURCE: {persisted ? "MONGODB ATLAS" : "SESSION MEMORY"}
         </span>
-      </div>
+      </section>
 
       {total === 0 ? (
-        <div className="rounded-xl border border-dashed border-[#26303a] bg-[#0e1217] p-12 text-center text-xs text-zinc-500">
+        <div className="aura-card p-12 text-center text-xs text-[#94A3B8]">
           No persisted task data yet. Run a task in Command Center to populate real analytics.
         </div>
       ) : (
         <>
-          <section className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-            <div className="rounded-xl border border-[#1f262e] bg-[#13181f] p-4">
-              <div className="text-xs text-zinc-400">Total Tasks</div>
-              <div className="mt-2 font-mono text-2xl font-semibold text-zinc-100 tabular-nums">
-                {total}
-              </div>
-            </div>
-            <div className="rounded-xl border border-[#1f262e] bg-[#13181f] p-4">
-              <div className="text-xs text-zinc-400">Awaiting Approval</div>
-              <div className="mt-2 font-mono text-2xl font-semibold text-amber-300 tabular-nums">
+          <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <article className="aura-card aura-card-interactive flex flex-col justify-between gap-2 p-4">
+              <span className="text-[12px] font-semibold text-[#94A3B8]">
+                Completion Rate
+              </span>
+              <p className="font-headline text-[24px] font-semibold text-[#10B981] tabular-nums">
+                {successRate}%
+              </p>
+              <span className="text-[13px] text-[#94A3B8]">
+                {successCount} / {total} runs
+              </span>
+            </article>
+
+            <article className="aura-card aura-card-interactive flex flex-col justify-between gap-2 p-4">
+              <span className="text-[12px] font-semibold text-[#94A3B8]">
+                Human Approval Rate
+              </span>
+              <p className="font-headline text-[24px] font-semibold text-[#F1F5F9] tabular-nums">
+                {approvalRate}%
+              </p>
+              <span className="text-[13px] text-[#94A3B8]">
+                {approved} approved · {rejected} rejected
+              </span>
+            </article>
+
+            <article className="aura-card aura-card-interactive flex flex-col justify-between gap-2 p-4">
+              <span className="text-[12px] font-semibold text-[#94A3B8]">
+                Awaiting Human Gate
+              </span>
+              <p className="font-headline text-[24px] font-semibold text-[#F59E0B] tabular-nums">
                 {awaiting}
-              </div>
-            </div>
-            <div className="rounded-xl border border-[#1f262e] bg-[#13181f] p-4">
-              <div className="text-xs text-zinc-400">Approved / Completed</div>
-              <div className="mt-2 font-mono text-2xl font-semibold text-emerald-400 tabular-nums">
-                {approved + completed}
-              </div>
-            </div>
-            <div className="rounded-xl border border-[#1f262e] bg-[#13181f] p-4">
-              <div className="text-xs text-zinc-400">Avg. Reviewer Retries</div>
-              <div className="mt-2 font-mono text-2xl font-semibold text-zinc-100 tabular-nums">
+              </p>
+              <span className="text-[13px] text-[#94A3B8]">
+                Pending operator review
+              </span>
+            </article>
+
+            <article className="aura-card aura-card-interactive flex flex-col justify-between gap-2 p-4">
+              <span className="text-[12px] font-semibold text-[#94A3B8]">
+                Avg. Retries / Task
+              </span>
+              <p className="font-headline text-[24px] font-semibold text-[#38BDF8] tabular-nums">
                 {avgRetries}
-              </div>
-            </div>
+              </p>
+              <span className="text-[13px] text-[#94A3B8]">
+                LangGraph bounded retries
+              </span>
+            </article>
           </section>
 
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <section className="rounded-xl border border-[#1f262e] bg-[#13181f] p-5">
-              <h3 className="mb-3 text-sm font-semibold text-zinc-100">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <section className="aura-card p-5">
+              <h2 className="mb-4 font-headline text-[15px] font-semibold text-[#F1F5F9]">
                 Task Status Breakdown
-              </h3>
-              <div className="space-y-2.5 text-xs">
+              </h2>
+              <div className="space-y-3 text-xs">
                 {[
-                  { label: "Awaiting Approval", count: awaiting, color: "bg-amber-400" },
-                  { label: "Approved", count: approved, color: "bg-emerald-400" },
-                  { label: "Completed", count: completed, color: "bg-emerald-500" },
-                  { label: "Rejected", count: rejected, color: "bg-rose-400" },
-                  { label: "Cancelled", count: cancelled, color: "bg-zinc-500" },
-                  { label: "Failed", count: failed, color: "bg-rose-500" },
+                  { label: "Awaiting Approval", count: awaiting, color: "bg-[#F59E0B]" },
+                  { label: "Approved", count: approved, color: "bg-[#10B981]" },
+                  { label: "Completed", count: completed, color: "bg-[#10B981]" },
+                  { label: "Rejected", count: rejected, color: "bg-[#EF4444]" },
+                  { label: "Cancelled", count: cancelled, color: "bg-[#475569]" },
+                  { label: "Failed", count: failed, color: "bg-[#EF4444]" },
                 ].map((row) => {
                   const pct = total > 0 ? Math.round((row.count / total) * 100) : 0;
                   return (
                     <div key={row.label} className="space-y-1">
                       <div className="flex justify-between font-mono text-[11px]">
-                        <span className="text-zinc-300">{row.label}</span>
-                        <span className="text-zinc-400 tabular-nums">
+                        <span className="text-[#F1F5F9]">{row.label}</span>
+                        <span className="text-[#94A3B8] tabular-nums">
                           {row.count} ({pct}%)
                         </span>
                       </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#1e252d]">
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-[#06090D]">
                         <div
-                          className={`h-full ${row.color}`}
+                          className={`h-full transition-all duration-300 ${row.color}`}
                           style={{ width: `${pct}%` }}
                         />
                       </div>
@@ -111,16 +142,16 @@ export function AnalyticsPage({ tasks, persisted }: AnalyticsPageProps) {
               </div>
             </section>
 
-            <section className="rounded-xl border border-[#1f262e] bg-[#13181f] p-5">
-              <h3 className="mb-3 text-sm font-semibold text-zinc-100">
+            <section className="aura-card p-5">
+              <h2 className="mb-4 font-headline text-[15px] font-semibold text-[#F1F5F9]">
                 Reviewer Risk Classification ({reviewed.length} reviewed)
-              </h3>
-              <div className="space-y-2.5 text-xs">
+              </h2>
+              <div className="space-y-3 text-xs">
                 {[
-                  { label: "Low Risk", count: riskCounts.low, color: "bg-emerald-400" },
-                  { label: "Medium Risk", count: riskCounts.medium, color: "bg-amber-400" },
+                  { label: "Low Risk", count: riskCounts.low, color: "bg-[#10B981]" },
+                  { label: "Medium Risk", count: riskCounts.medium, color: "bg-[#F59E0B]" },
                   { label: "High Risk", count: riskCounts.high, color: "bg-orange-400" },
-                  { label: "Critical Risk", count: riskCounts.critical, color: "bg-rose-500" },
+                  { label: "Critical Risk", count: riskCounts.critical, color: "bg-[#EF4444]" },
                 ].map((row) => {
                   const pct =
                     reviewed.length > 0
@@ -129,14 +160,14 @@ export function AnalyticsPage({ tasks, persisted }: AnalyticsPageProps) {
                   return (
                     <div key={row.label} className="space-y-1">
                       <div className="flex justify-between font-mono text-[11px]">
-                        <span className="text-zinc-300">{row.label}</span>
-                        <span className="text-zinc-400 tabular-nums">
+                        <span className="text-[#F1F5F9]">{row.label}</span>
+                        <span className="text-[#94A3B8] tabular-nums">
                           {row.count} ({pct}%)
                         </span>
                       </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#1e252d]">
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-[#06090D]">
                         <div
-                          className={`h-full ${row.color}`}
+                          className={`h-full transition-all duration-300 ${row.color}`}
                           style={{ width: `${pct}%` }}
                         />
                       </div>
